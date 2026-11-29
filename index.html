@@ -569,7 +569,7 @@ header {
             <option value="utc">Fechas del fichero en hora UTC</option>
             <option value="local">Fechas del fichero en mi hora local</option>
           </select>
-          <input type="file" id="tripFile" accept=".csv,.json,.gpx,.txt" style="display:none" onchange="importTripFile(this)">
+          <input type="file" id="tripFile" accept=".csv,.json,.gpx,.txt" multiple style="display:none" onchange="importTripFile(this)">
         </div>
       </div>
       <div class="panel-scroll" id="viajesList">
@@ -1218,7 +1218,7 @@ async function connectDrive() {
 }
 
 // ── IMPORTAR EXPORT DE RMS (CSV / JSON / GPX) ────────────────
-const K_T = ['timestamp', 'time', 'datetime', 'date', 'date time', 'fecha', 'created_at', 'updated_at', 'ts'];
+const K_T = ['date (utc)', 'timestamp', 'time', 'datetime', 'date', 'date time', 'fecha', 'created_at', 'updated_at', 'ts'];
 const K_LAT = ['latitude', 'lat', 'latitud'], K_LON = ['longitude', 'lon', 'lng', 'long', 'longitud'];
 const K_SP = ['speed', 'velocidad', 'speed_kmh', 'speed (km/h)'];
 
@@ -1294,6 +1294,7 @@ function parseRmsExport(text, name, local) {
   } else {
     rows = parseCSV(text);
   }
+  if (rows.length && Object.keys(rows[0]).some(k => /\(utc\)/i.test(k))) local = false; // columna "Date (UTC)"
   const out = [];
   for (const r of rows) {
     const t = parseT(pick(r, K_T), local), la = toNum(pick(r, K_LAT)), lo = toNum(pick(r, K_LON));
@@ -1308,26 +1309,33 @@ function mergePoints(oldP, newP) {
   const seen = new Set(oldP.map(p => p[0]));
   const all = oldP.concat(newP.filter(p => !seen.has(p[0]))).sort((a, b) => a[0] - b[0]);
   const out = [];
-  for (const p of all) {
-    const q = out[out.length - 1];
-    if (q && distM(q, p) < 30 && p[3] <= 1 && p[0] - q[0] < 3600) continue;
+  all.forEach((p, i) => {
+    const q = out[out.length - 1], nx = all[i + 1];
+    const departs = nx && distM(p, nx) >= 30; // último punto parado antes de salir: se conserva para tener la hora real de salida
+    if (q && !departs && distM(q, p) < 30 && p[3] <= 1 && p[0] - q[0] < 3600) return;
     out.push(p);
-  }
+  });
   return out;
 }
 
 async function importTripFile(inp) {
-  const f = inp.files[0]; inp.value = '';
-  if (!f) return;
+  const files = [...inp.files]; inp.value = '';
+  if (!files.length) return;
   try {
     const local = document.getElementById('tripTz').value === 'local';
-    const nuevos = parseRmsExport(await f.text(), f.name, local);
+    let nuevos = [], malos = [];
+    for (const f of files) {
+      let pts = [];
+      try { pts = parseRmsExport(await f.text(), f.name, local); } catch (_) {}
+      if (pts.length) nuevos = nuevos.concat(pts); else malos.push(f.name);
+    }
     if (!nuevos.length) { toast('No encuentro puntos válidos (hacen falta fecha, latitud y longitud)', 'error'); return; }
     const before = tripPoints.length;
     const merged = mergePoints(tripPoints, nuevos);
     await driveSavePoints(merged);
     applyPoints(merged);
-    toast(`${nuevos.length} puntos leídos, ${Math.max(merged.length - before, 0)} nuevos guardados en Drive`, 'success');
+    toast(`${files.length - malos.length} fichero(s), ${nuevos.length} puntos leídos, ${Math.max(merged.length - before, 0)} nuevos guardados en Drive`, 'success');
+    if (malos.length) toast(`Sin puntos válidos: ${malos.join(', ')}`, 'warn');
   } catch (e) {
     toast('Importar: ' + e.message, 'error');
   }
