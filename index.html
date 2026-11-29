@@ -185,6 +185,21 @@ header {
 .zone-badge.outside { background: rgba(248,81,73,0.12); color: var(--red); border-color: rgba(248,81,73,0.25); }
 .zone-meta { font-size: 12px; color: var(--muted); }
 .zone-actions { display: flex; gap: 6px; margin-top: 8px; }
+.cal-head { display:flex; align-items:center; justify-content:space-between; margin:4px 0 8px; font-weight:600; }
+.cal-grid { display:grid; grid-template-columns:repeat(7,1fr); gap:3px; }
+.cal-dow { text-align:center; font-size:10px; color:var(--muted); padding:2px 0; font-family:var(--font-mono); }
+.cal-day { position:relative; aspect-ratio:1; border:1px solid transparent; border-radius:6px; background:var(--bg3); color:var(--text); font:inherit; font-size:12px; cursor:pointer; padding:0; display:flex; align-items:center; justify-content:center; }
+.cal-day small { position:absolute; right:3px; bottom:1px; font-size:8px; color:var(--accent); }
+.cal-day.cal-none { background:transparent; color:var(--muted); opacity:.45; }
+.cal-day.cal-data { background:var(--bg2); border-color:var(--border); }
+.cal-day.cal-trips { background:rgba(240,165,0,.22); border-color:var(--accent); }
+.cal-day.cal-sel { box-shadow:inset 0 0 0 2px var(--blue); }
+.cal-day.cal-edge { background:var(--blue); color:#0d1117; border-color:var(--blue); opacity:1; }
+.cal-day.cal-edge small { color:#0d1117; }
+.cal-day.cal-today { text-decoration:underline; }
+.cal-legend { display:flex; gap:10px; align-items:center; font-size:11px; color:var(--muted); margin:8px 0; flex-wrap:wrap; }
+.cal-legend .lg { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:3px; vertical-align:-1px; }
+.lg-trips { background:rgba(240,165,0,.4); border:1px solid var(--accent); } .lg-data { background:var(--bg2); border:1px solid var(--border); } .lg-none { background:transparent; border:1px dashed var(--muted); }
 .btn-xs {
   font-size: 11px;
   padding: 3px 10px;
@@ -562,8 +577,10 @@ header {
       <div style="padding:12px 16px;border-bottom:1px solid var(--border);">
         <button class="btn btn-primary" id="driveBtn" onclick="connectDrive()">Cargar viajes desde Drive</button>
         <div id="tripTools" style="display:none;">
-          <select class="form-input" id="tripMonth" onchange="renderTrips()"></select>
-          <button class="btn btn-secondary" onclick="showAllTrips()">Ver todos en el mapa</button>
+          <div class="cal-head"><button class="btn-xs" onclick="calNav(-1)">‹</button><span id="calTitle"></span><button class="btn-xs" onclick="calNav(1)">›</button></div>
+          <div class="cal-grid" id="calGrid"></div>
+          <div class="cal-legend"><span><span class="lg lg-trips"></span>con viajes</span><span><span class="lg lg-data"></span>solo parado</span><span><span class="lg lg-none"></span>sin datos</span></div>
+          <button class="btn btn-secondary" onclick="calClear()">Ver todo</button>
           <button class="btn btn-secondary" onclick="document.getElementById('tripFile').click()">Importar export de RMS…</button>
           <select class="form-input" id="tripTz" style="margin-top:6px;font-size:12px;">
             <option value="utc">Fechas del fichero en hora UTC</option>
@@ -1098,34 +1115,62 @@ function buildTrips(pts) {
 let tripPoints = [];
 const TRIP_SINCE = Date.UTC(2025, 0, 1) / 1000; // al importar se ignora lo anterior a esta fecha
 
+// ── CALENDARIO ────────────────────────────────────────────────
+const pad2 = n => String(n).padStart(2, '0');
+const dayKey = t => { const d = new Date(t * 1000); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; };
+const fmtDay = k => new Date(k + 'T00:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' });
+let dayInfo = {}, calMonth = null, calA = null, calB = null, tripLines = [], tripMarks = null;
+
 function applyPoints(pts) {
-  const el = document.getElementById('viajesList');
   pts.sort((x, y) => x[0] - y[0]);
   tripPoints = pts;
   tripsAll = buildTrips(pts).reverse(); // más recientes primero
-  if (!pts.length) {
-    historyInfo = '';
-    el.innerHTML = `<div class="empty-state"><div class="empty-icon">🛣</div>Todavía no hay historial. Importa un export de RMS (CSV, JSON o GPX).</div>`;
-    document.getElementById('tripMonth').innerHTML = '';
-    return;
-  }
+  dayInfo = {};
+  pts.forEach(p => { const k = dayKey(p[0]); (dayInfo[k] = dayInfo[k] || { pts: 0, trips: 0 }).pts++; });
+  tripsAll.forEach(t => { const k = dayKey(t.start); (dayInfo[k] = dayInfo[k] || { pts: 0, trips: 0 }).trips++; });
   const f = t => new Date(t * 1000).toLocaleDateString('es-ES');
-  historyInfo = `Historial: ${f(pts[0][0])} → ${f(pts[pts.length - 1][0])}`;
-  const months = {};
-  tripsAll.forEach(t => {
-    const d = new Date(t.start * 1000);
-    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    months[k] = (months[k] || 0) + 1;
-  });
-  const sel = document.getElementById('tripMonth');
-  sel.innerHTML = `<option value="">Todos los viajes (${tripsAll.length})</option>` +
-    Object.keys(months).sort().reverse().map(k => {
-      const [y, m] = k.split('-');
-      const name = new Date(+y, +m - 1, 1).toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
-      return `<option value="${k}">${name} (${months[k]})</option>`;
-    }).join('');
+  historyInfo = pts.length ? `Historial: ${f(pts[0][0])} → ${f(pts[pts.length - 1][0])}` : '';
+  if (!calMonth) {
+    const d = new Date((pts.length ? pts[pts.length - 1][0] : Date.now() / 1000) * 1000);
+    calMonth = { y: d.getFullYear(), m: d.getMonth() };
+  }
+  renderCal();
   renderTrips();
 }
+
+function renderCal() {
+  const { y, m } = calMonth || { y: new Date().getFullYear(), m: new Date().getMonth() };
+  const mt = new Date(y, m, 1).toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
+  document.getElementById('calTitle').textContent = mt.charAt(0).toUpperCase() + mt.slice(1);
+  const first = (new Date(y, m, 1).getDay() + 6) % 7, n = new Date(y, m + 1, 0).getDate();
+  const lo = calA, hi = calB || calA, today = dayKey(Date.now() / 1000);
+  let h = ['L', 'M', 'X', 'J', 'V', 'S', 'D'].map(d => `<div class="cal-dow">${d}</div>`).join('') + '<div></div>'.repeat(first);
+  for (let d = 1; d <= n; d++) {
+    const k = `${y}-${pad2(m + 1)}-${pad2(d)}`, i = dayInfo[k];
+    let c = 'cal-day ' + (i && i.trips ? 'cal-trips' : i ? 'cal-data' : 'cal-none');
+    if (lo && k >= lo && k <= hi) c += ' cal-sel';
+    if (lo && (k === lo || k === hi)) c += ' cal-edge';
+    if (k === today) c += ' cal-today';
+    const tip = i ? `${i.trips} viaje(s), ${i.pts} puntos` : 'sin datos';
+    h += `<button class="${c}" onclick="calPick('${k}')" title="${tip}">${d}${i && i.trips ? `<small>${i.trips}</small>` : ''}</button>`;
+  }
+  document.getElementById('calGrid').innerHTML = h;
+}
+
+function calNav(dm) {
+  const d = new Date(calMonth.y, calMonth.m + dm, 1);
+  calMonth = { y: d.getFullYear(), m: d.getMonth() };
+  renderCal();
+}
+
+function calPick(k) {
+  if (!calA || calB) { calA = k; calB = null; }          // empieza un rango nuevo
+  else if (k < calA) { calB = calA; calA = k; }          // segundo clic anterior al primero: se ordenan
+  else calB = k;
+  renderCal(); renderTrips();
+}
+
+function calClear() { calA = calB = null; renderCal(); renderTrips(); }
 
 // ── GOOGLE DRIVE (mismo acceso de Google que la app Boyle; permiso drive.file) ──
 const GDRIVE_CLIENT_ID = '906920921997-av6s253ivqb13i6jqtn5opkkdd983qgg.apps.googleusercontent.com';
@@ -1348,18 +1393,18 @@ function fmtDur(s) {
 
 function renderTrips() {
   const el = document.getElementById('viajesList');
-  const k = document.getElementById('tripMonth').value;
-  tripsShown = tripsAll.filter(t => {
-    if (!k) return true;
-    const d = new Date(t.start * 1000);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` === k;
-  });
+  const lo = calA, hi = calB || calA;
+  tripsShown = tripsAll.filter(t => { if (!lo) return true; const k = dayKey(t.start); return k >= lo && k <= hi; });
+  drawTrips();
+  const label = !lo ? 'Todo el historial' : (hi === lo ? fmtDay(lo) : `${fmtDay(lo)} → ${fmtDay(hi)}`);
   if (!tripsShown.length) {
-    el.innerHTML = `<div class="empty-state"><div class="empty-icon">🛣</div>No hay viajes en este periodo.</div>`;
+    const msg = !tripPoints.length ? 'Todavía no hay historial. Importa un export de RMS (CSV, JSON o GPX).'
+      : (lo && !Object.keys(dayInfo).some(k => k >= lo && k <= hi) ? 'Sin datos en estos días.' : 'No hay viajes en estos días.');
+    el.innerHTML = `<div class="zone-meta" style="margin-bottom:10px;">${label}</div><div class="empty-state"><div class="empty-icon">🛣</div>${msg}</div>`;
     return;
   }
   const totalKm = tripsShown.reduce((s, t) => s + t.dist, 0) / 1000;
-  let html = `<div class="zone-meta" style="margin-bottom:10px;">${tripsShown.length} viajes · ${totalKm.toFixed(0)} km<br>${historyInfo}</div>`;
+  let html = `<div class="zone-meta" style="margin-bottom:10px;">${label}<br>${tripsShown.length} viajes · ${totalKm.toFixed(0)} km<br>${historyInfo}</div>`;
   let lastDay = '';
   tripsShown.forEach((t, i) => {
     const s = new Date(t.start * 1000), e = new Date(t.end * 1000);
@@ -1379,29 +1424,31 @@ function renderTrips() {
   el.innerHTML = html;
 }
 
-function showTrip(i) {
-  const t = tripsShown[i];
-  if (!t) return;
+// Dibuja en el mapa todos los viajes del rango elegido
+function drawTrips() {
   tripLayer.clearLayers();
-  const ll = t.pts.map(p => [p[1], p[2]]);
-  L.polyline(ll, { color: '#58a6ff', weight: 4, opacity: 0.9 }).addTo(tripLayer);
-  L.circleMarker(ll[0], { radius: 7, color: '#fff', weight: 2, fillColor: '#3fb950', fillOpacity: 1 })
-    .bindTooltip('Salida').addTo(tripLayer);
-  L.circleMarker(ll[ll.length - 1], { radius: 7, color: '#fff', weight: 2, fillColor: '#f85149', fillOpacity: 1 })
-    .bindTooltip('Llegada').addTo(tripLayer);
-  map.fitBounds(L.latLngBounds(ll), { padding: [40, 40] });
-}
-
-function showAllTrips() {
-  if (!tripsShown.length) { toast('No hay viajes que mostrar', 'warn'); return; }
-  tripLayer.clearLayers();
+  tripLines = [];
+  tripMarks = L.layerGroup().addTo(tripLayer);
   const all = [];
   tripsShown.forEach(t => {
     const ll = t.pts.map(p => [p[1], p[2]]);
     all.push(...ll);
-    L.polyline(ll, { color: '#58a6ff', weight: 2, opacity: 0.6 }).addTo(tripLayer);
+    tripLines.push(L.polyline(ll, { color: '#58a6ff', weight: 3, opacity: 0.85 }).addTo(tripLayer));
   });
-  map.fitBounds(L.latLngBounds(all), { padding: [40, 40] });
+  if (all.length) map.fitBounds(L.latLngBounds(all), { padding: [40, 40] });
+}
+
+// Resalta un viaje del rango y centra el mapa en él; los demás quedan tenues
+function showTrip(i) {
+  const t = tripsShown[i];
+  if (!t || !tripLines[i]) return;
+  tripLines.forEach((l, j) => l.setStyle(j === i ? { color: '#f0a500', weight: 5, opacity: 1 } : { color: '#58a6ff', weight: 2, opacity: 0.3 }));
+  tripLines[i].bringToFront();
+  tripMarks.clearLayers();
+  const ll = t.pts.map(p => [p[1], p[2]]);
+  L.circleMarker(ll[0], { radius: 7, color: '#fff', weight: 2, fillColor: '#3fb950', fillOpacity: 1 }).bindTooltip('Salida').addTo(tripMarks);
+  L.circleMarker(ll[ll.length - 1], { radius: 7, color: '#fff', weight: 2, fillColor: '#f85149', fillOpacity: 1 }).bindTooltip('Llegada').addTo(tripMarks);
+  map.fitBounds(tripLines[i].getBounds(), { padding: [40, 40] });
 }
 
 // ── UI HELPERS ────────────────────────────────────────────────
