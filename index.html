@@ -259,6 +259,11 @@ header {
   position: relative;
 }
 .leaflet-container { background: #1a1f2e; }
+.tiles-dark { filter: invert(1) hue-rotate(180deg) brightness(0.85) contrast(0.9) saturate(0.6); }
+.leaflet-control-layers { background: var(--bg2); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: none; }
+.leaflet-control-layers-toggle { border-radius: var(--radius); filter: invert(1); }
+.leaflet-control-attribution { background: rgba(13,17,23,0.7) !important; color: var(--muted) !important; }
+.leaflet-control-attribution a { color: var(--muted) !important; }
 .map-controls {
   position: absolute;
   top: 12px;
@@ -661,10 +666,38 @@ const state = {
 
 // ── MAP INIT ──────────────────────────────────────────────────
 const map = L.map('map', { zoomControl: true }).setView([36.5, -4.9], 10);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-  attribution: '© CartoDB',
-  maxZoom: 19,
-}).addTo(map);
+// Capas de mapa sin API key (CARTO pasó a pedir clave). Se puede cambiar con el selector abajo a la izquierda.
+const OSM_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const OSM_ATTR = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+const baseLayers = {
+  'Oscuro': L.tileLayer(OSM_URL, { attribution: OSM_ATTR, maxZoom: 19, className: 'tiles-dark' }),
+  'Calles': L.tileLayer(OSM_URL, { attribution: OSM_ATTR, maxZoom: 19 }),
+  'Satélite': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+    attribution: 'Tiles © Esri', maxZoom: 19,
+  }),
+};
+let baseName = 'Oscuro';
+try { const s = localStorage.getItem('acgps_base'); if (baseLayers[s]) baseName = s; } catch (_) {}
+baseLayers[baseName].addTo(map);
+L.control.layers(baseLayers, null, { position: 'bottomleft' }).addTo(map);
+map.on('baselayerchange', e => { try { localStorage.setItem('acgps_base', e.name); } catch (_) {} });
+
+// Si una capa no carga ninguna tesela, saltar a la siguiente que no haya fallado
+const failedBase = new Set();
+Object.entries(baseLayers).forEach(([name, layer]) => {
+  let ok = 0, errs = 0;
+  layer.on('tileload', () => { ok++; });
+  layer.on('tileerror', () => {
+    errs++;
+    if (errs < 6 || ok > 0 || !map.hasLayer(layer)) return;
+    failedBase.add(name);
+    const next = Object.keys(baseLayers).find(n => !failedBase.has(n));
+    if (!next) return;
+    map.removeLayer(layer);
+    baseLayers[next].addTo(map);
+    toast(`La capa "${name}" no carga, uso "${next}"`, 'warn');
+  });
+});
 
 const vehicleIcon = L.divIcon({
   html: `<div style="width:18px;height:18px;background:#f0a500;border:3px solid #fff;border-radius:50%;box-shadow:0 0 12px rgba(240,165,0,0.6);"></div>`,
